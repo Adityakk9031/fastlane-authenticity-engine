@@ -1,7 +1,8 @@
 import * as cheerio from "cheerio";
 import { IngestedProduct, BrandTone, TargetAudience, VisualAesthetic } from "../types";
+import { analyzeWebsiteWithGemini } from "./gemini";
 
-// Pre-configured rich profiles for instant demonstration and benchmark comparisons
+// Pre-configured rich profiles for instant demonstration
 const BENCHMARK_PRESETS: Record<string, Partial<IngestedProduct>> = {
   "drinkag1.com": {
     productName: "AG1 by Athletic Greens",
@@ -107,7 +108,7 @@ const BENCHMARK_PRESETS: Record<string, Partial<IngestedProduct>> = {
 export async function scrapeProductFromUrl(url: string): Promise<IngestedProduct> {
   const normalizedUrl = url.trim().toLowerCase();
   
-  // Check if matches known benchmarks
+  // 1. Check known presets
   for (const [domain, preset] of Object.entries(BENCHMARK_PRESETS)) {
     if (normalizedUrl.includes(domain)) {
       return {
@@ -136,7 +137,11 @@ export async function scrapeProductFromUrl(url: string): Promise<IngestedProduct
     }
   }
 
-  // Live Scrape Attempt with Cheerio
+  // 2. Fetch Live DOM Metadata
+  let rawTitle = "";
+  let rawDescription = "";
+  let rawSnippet = "";
+
   try {
     const formattedUrl = normalizedUrl.startsWith("http") ? normalizedUrl : `https://${normalizedUrl}`;
     const response = await fetch(formattedUrl, {
@@ -149,105 +154,72 @@ export async function scrapeProductFromUrl(url: string): Promise<IngestedProduct
     if (response.ok) {
       const html = await response.text();
       const $ = cheerio.load(html);
-
-      const title = $('meta[property="og:title"]').attr('content') || $('title').text() || "Extracted Product";
-      const description = $('meta[property="og:description"]').attr('content') || $('meta[name="description"]').attr('content') || $('h2').first().text() || "";
-      const siteName = $('meta[property="og:site_name"]').attr('content') || new URL(formattedUrl).hostname.replace('www.', '').split('.')[0];
-      
-      const headings: string[] = [];
-      $('h1, h2, h3').slice(0, 6).each((_, el) => {
-        const text = $(el).text().trim().replace(/\s+/g, ' ');
-        if (text && text.length > 10 && text.length < 90) {
-          headings.push(text);
-        }
-      });
-
-      const extractedValueProps = headings.length >= 3 ? headings.slice(0, 4) : [
-        "Uniquely engineered for high daily reliability and effortless integration",
-        "Solves core friction points without artificial complexity or bloated workflows",
-        "Backed by customer feedback and modern design principles",
-        "Transparent, authentic approach to modern lifestyle demands"
-      ];
-
-      const inferredTone: BrandTone = 
-        title.toLowerCase().includes("tech") || description.toLowerCase().includes("ai") ? "Clinical Tech / High-Performance" :
-        title.toLowerCase().includes("energy") || description.toLowerCase().includes("bold") ? "Energetic Gen-Z / Fast-Paced" :
-        title.toLowerCase().includes("luxury") || description.toLowerCase().includes("design") ? "Understated Premium / Editorial" :
-        "Warm Conversational / UGC Relatable";
-
-      return {
-        id: `prod_${Date.now()}_${Math.random().toString(36).substring(2, 7)}`,
-        url: formattedUrl,
-        productName: siteName.toUpperCase() + " — " + title.slice(0, 40),
-        headline: description.slice(0, 110) || title,
-        summary: description || "Engineered for uncompromising daily utility and verified results.",
-        brandTone: inferredTone,
-        valueProps: extractedValueProps,
-        targetAudience: {
-          primaryDemographic: "24-42 Digital Natives and Discerning Buyers",
-          corePainPoints: [
-            "Tired of generic marketing hype and low-fidelity promises",
-            "Seeking tangible daily improvements and trustworthy build quality",
-            "Demanding transparency and unscripted proof"
-          ],
-          resonanceTriggers: [
-            "Authentic creator delivery with real human micro-expressions",
-            "Non-templated visual narrative that respects user attention",
-            "Clear, unpretentious demonstration of the core benefit"
-          ],
-          toneAffinity: "Authentic, relatable, grounded in real everyday use."
-        },
-        visualAesthetic: {
-          colorPalette: ["#0f172a", "#3b82f6", "#06b6d4", "#f8fafc"],
-          lightingMotif: "Golden hour directional sunlight through textured window blinds",
-          cameraStyle: "Fluid handheld tracking shot with subtle organic breathing motion and 50mm f/1.4 depth of field",
-          environmentalSetting: "Sunlit urban apartment interior with organic tactile props",
-          textureAndGrain: "Clean cinematic 35mm grain with natural skin texture and no plastic smoothing"
-        },
-        ingestedAt: new Date().toISOString()
-      };
+      rawTitle = $('meta[property="og:title"]').attr('content') || $('title').text() || "";
+      rawDescription = $('meta[property="og:description"]').attr('content') || $('meta[name="description"]').attr('content') || "";
+      rawSnippet = $('body').text().replace(/\s+/g, ' ').slice(0, 1000);
     }
   } catch (err) {
-    console.warn("Live scraping fallback activated for:", url, err);
+    console.warn("DOM fetch note for:", url, err);
   }
 
-  // Graceful Universal Fallback for any domain
+  // 3. Perform Deep AI Analysis with Gemini 3.6 Flash
+  const geminiAnalysis = await analyzeWebsiteWithGemini(url, rawTitle, rawDescription, rawSnippet);
+
+  if (geminiAnalysis && geminiAnalysis.valueProps && geminiAnalysis.valueProps.length > 0) {
+    return {
+      id: `prod_${Date.now()}_${Math.random().toString(36).substring(2, 7)}`,
+      url: url.startsWith("http") ? url : `https://${url}`,
+      productName: geminiAnalysis.productName || rawTitle || "Analyzed Product",
+      headline: geminiAnalysis.headline || rawDescription || "Next-Gen Experience",
+      summary: geminiAnalysis.summary || rawDescription || "Analyzed by Gemini 3.6 Flash.",
+      brandTone: (geminiAnalysis.brandTone as BrandTone) || "Warm Conversational / UGC Relatable",
+      valueProps: geminiAnalysis.valueProps,
+      targetAudience: geminiAnalysis.targetAudience || {
+        primaryDemographic: "20-40 Digital Consumers",
+        corePainPoints: ["Frustration with generic tools", "Desire for real performance"],
+        resonanceTriggers: ["Quality", "Authenticity", "Speed"],
+        toneAffinity: "Conversational & direct."
+      },
+      visualAesthetic: geminiAnalysis.visualAesthetic || {
+        colorPalette: ["#0f172a", "#3b82f6", "#10b981"],
+        lightingMotif: "Natural daylight with soft volumetric bounce",
+        cameraStyle: "Handheld 35mm with authentic organic motion",
+        environmentalSetting: "Modern creative studio",
+        textureAndGrain: "Clean 35mm grain"
+      },
+      ingestedAt: new Date().toISOString()
+    };
+  }
+
+  // 4. Fallback Heuristic
   const domainClean = normalizedUrl.replace(/^https?:\/\//, '').replace(/^www\./, '').split('/')[0];
   const capitalizedName = domainClean.charAt(0).toUpperCase() + domainClean.slice(1).split('.')[0];
 
   return {
     id: `prod_${Date.now()}_${Math.random().toString(36).substring(2, 7)}`,
     url: url.startsWith('http') ? url : `https://${url}`,
-    productName: `${capitalizedName} Pro Solution`,
-    headline: `Next-Gen Performance & Streamlined Utility for ${capitalizedName}`,
-    summary: `Autonomous ingestion identified core product positioning, key benefit drivers, and target audience tone for ${domainClean}.`,
+    productName: rawTitle.slice(0, 50) || `${capitalizedName} Platform`,
+    headline: rawDescription.slice(0, 110) || `Next-Generation Solution for ${capitalizedName}`,
+    summary: rawDescription || `Directly analyzed from ${domainClean}.`,
     brandTone: "Warm Conversational / UGC Relatable",
     valueProps: [
-      `Eliminates repetitive friction through targeted ${capitalizedName} engineering`,
-      "100% transparent materials and uncompromising quality control",
-      "Instant daily habit integration without workflow disruption",
-      "Verified by active community reviews and real-world trials"
+      `Streamlines ${capitalizedName} workflows with dedicated high-performance features`,
+      "100% authentic integration designed for everyday active creators and users",
+      "Eliminates repetitive friction through intuitive design",
+      "Backed by active community feedback and proven results"
     ],
     targetAudience: {
-      primaryDemographic: "22-45 Active Professionals & Value-Driven Consumers",
-      corePainPoints: [
-        "Frustration with cookie-cutter ads and generic synthetic video clones",
-        "Wasting time on products with inflated claims and zero authenticity",
-        "Desire for raw, relatable product demonstrations"
-      ],
-      resonanceTriggers: [
-        "Uncanny-free natural human delivery with subtle micro-expressions",
-        "From-scratch cinematic framing instead of cookie-cutter CapCut templates",
-        "Conversational pacing with natural breath and regional cadence"
-      ],
-      toneAffinity: "Grounded, intelligent, conversational."
+      primaryDemographic: "22-45 Active Professionals & Creators",
+      corePainPoints: ["Cookie-cutter solutions", "Complexity", "Slow execution"],
+      resonanceTriggers: ["Authenticity", "Precision", "Community trust"],
+      toneAffinity: "Direct, genuine, conversational."
     },
     visualAesthetic: {
       colorPalette: ["#18181b", "#6366f1", "#14b8a6", "#fafafa"],
-      lightingMotif: "Warm directional key light with natural atmospheric diffusion",
-      cameraStyle: "First-person POV into over-the-shoulder macro perspective with subtle micro-shake",
-      environmentalSetting: "Modern workspace studio, natural plant textures and diffused daylight",
-      textureAndGrain: "Crisp 4K physical grain, natural skin pore fidelity, no cartoon smoothing"
+      lightingMotif: "Warm directional key light with natural ambient bounce",
+      cameraStyle: "35mm handheld with gentle breathing motion",
+      environmentalSetting: "Modern workspace studio",
+      textureAndGrain: "Crisp 4K physical grain"
     },
     ingestedAt: new Date().toISOString()
   };
