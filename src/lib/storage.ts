@@ -1,29 +1,43 @@
 import fs from "fs";
 import path from "path";
+import os from "os";
 import { ProjectState, IngestedProduct, ScenePrompt, VideoGeneration, CurationStatus, GenerationModel } from "../types";
 import { scrapeProductFromUrl } from "./scraper";
 import { generateAntiHomogenizedPrompts } from "./promptEngine";
 import { createVideoGeneration } from "./videoEngine";
 
-const DB_PATH = path.join(process.cwd(), ".state.json");
+// Use OS tmp directory to support Vercel serverless read-only filesystem
+const DB_PATH = path.join(os.tmpdir(), "fastlane_db_state.json");
+
+// Global memory state for hot serverless lambdas
+declare global {
+  var __fastlane_state__: ProjectState | undefined;
+}
 
 function readDb(): ProjectState | null {
+  if (globalThis.__fastlane_state__) {
+    return globalThis.__fastlane_state__;
+  }
   try {
     if (fs.existsSync(DB_PATH)) {
       const data = fs.readFileSync(DB_PATH, "utf8");
-      return JSON.parse(data);
+      const parsed = JSON.parse(data);
+      globalThis.__fastlane_state__ = parsed;
+      return parsed;
     }
   } catch (err) {
-    console.error("Error reading db:", err);
+    console.warn("Notice: Using memory state (Serverless mode):", err);
   }
   return null;
 }
 
 function writeDb(state: ProjectState) {
+  globalThis.__fastlane_state__ = state;
   try {
     fs.writeFileSync(DB_PATH, JSON.stringify(state, null, 2), "utf8");
   } catch (err) {
-    console.error("Error writing db:", err);
+    // Graceful fallback for serverless readonly containers
+    console.warn("Storage notice: Persisting in memory cache:", err);
   }
 }
 
