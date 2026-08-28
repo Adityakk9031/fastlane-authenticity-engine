@@ -12,7 +12,10 @@ import {
   ShieldCheck,
   ChevronRight,
   ChevronLeft,
-  Radio
+  Radio,
+  Sliders,
+  Flame,
+  Globe
 } from "lucide-react";
 
 interface AuthenticityVideoPlayerProps {
@@ -25,8 +28,8 @@ export function AuthenticityVideoPlayer({
   onOpenC2PA
 }: AuthenticityVideoPlayerProps) {
   const canvasRef = useRef<HTMLCanvasElement>(null);
+  const audioRef = useRef<HTMLAudioElement | null>(null);
   
-  // Default to paused so audio doesn't start automatically on card click
   const [isPlaying, setIsPlaying] = useState(false);
   const [isMuted, setIsMuted] = useState(false);
   const [currentTime, setCurrentTime] = useState(0);
@@ -34,6 +37,7 @@ export function AuthenticityVideoPlayer({
   const [playbackRate, setPlaybackRate] = useState(1.0);
   const [showTelemetryOverlay, setShowTelemetryOverlay] = useState(true);
   const [activeTelemetryNote, setActiveTelemetryNote] = useState<string | null>(null);
+  const [elevenLabsAudioUrl, setElevenLabsAudioUrl] = useState<string | null>(null);
 
   // Animation frame & speech refs
   const animationRef = useRef<number | null>(null);
@@ -46,60 +50,83 @@ export function AuthenticityVideoPlayer({
     isPlayingRef.current = isPlaying;
   }, [isPlaying]);
 
+  // Try fetching live ElevenLabs TTS Audio
   useEffect(() => {
-    isMutedRef.current = isMuted;
-    if (isMuted) {
-      stopSpeech();
-    } else if (isPlaying) {
-      startSpeech();
+    let active = true;
+    async function loadElevenLabsTTS() {
+      try {
+        const res = await fetch("/api/synthesize-speech", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            text: generation.scenePrompt.audioScript,
+            voiceId: generation.scenePrompt.voiceProfile.voiceId
+          })
+        });
+        if (res.ok && active) {
+          const blob = await res.blob();
+          const url = URL.createObjectURL(blob);
+          setElevenLabsAudioUrl(url);
+        }
+      } catch (err) {
+        console.warn("ElevenLabs audio fallback:", err);
+      }
     }
-  }, [isMuted, isPlaying]);
+    loadElevenLabsTTS();
+    return () => {
+      active = false;
+    };
+  }, [generation.id, generation.scenePrompt.audioScript, generation.scenePrompt.voiceProfile.voiceId]);
 
-  // Audio Speech Synthesis Engine
-  const stopSpeech = useCallback(() => {
+  // Audio Playback Engine
+  const stopAudio = useCallback(() => {
+    if (audioRef.current) {
+      audioRef.current.pause();
+      audioRef.current.currentTime = 0;
+    }
     if (typeof window !== "undefined" && window.speechSynthesis) {
       window.speechSynthesis.cancel();
     }
   }, []);
 
-  const startSpeech = useCallback(() => {
-    if (typeof window === "undefined" || !window.speechSynthesis) return;
+  const playAudio = useCallback(() => {
     if (isMutedRef.current) return;
-    if (!isPlayingRef.current) return; // Strict safeguard: Do not speak if paused!
 
-    window.speechSynthesis.cancel();
-
-    // Clean script text for realistic speech while preserving natural pauses
-    const rawScript = generation.scenePrompt.audioScript;
-    const cleanText = rawScript
-      .replace(/\[breath\]/g, "... ")
-      .replace(/\[slight pause\]/g, ", ")
-      .replace(/\[chuckle\]/g, " ")
-      .replace(/\[.*?\]/g, "");
-
-    const utterance = new SpeechSynthesisUtterance(cleanText);
-    utterance.rate = 0.95 * playbackRate;
-    utterance.pitch = generation.scenePrompt.voiceProfile.gender === "Female" ? 1.08 : 0.96;
-
-    // Pick best matching system voice
-    const voices = window.speechSynthesis.getVoices();
-    const isFemale = generation.scenePrompt.voiceProfile.gender === "Female";
-    const matchedVoice = voices.find(v => 
-      isFemale 
-        ? (v.name.includes("Female") || v.name.includes("Samantha") || v.name.includes("Zira") || v.name.includes("Google UK English Female") || v.name.includes("Natural"))
-        : (v.name.includes("Male") || v.name.includes("David") || v.name.includes("George") || v.name.includes("Google US English") || v.name.includes("Natural"))
-    ) || voices[0];
-
-    if (matchedVoice) {
-      utterance.voice = matchedVoice;
+    if (elevenLabsAudioUrl && audioRef.current) {
+      audioRef.current.playbackRate = playbackRate;
+      audioRef.current.play().catch(e => console.warn("Audio play blocked:", e));
+      return;
     }
 
-    window.speechSynthesis.speak(utterance);
-  }, [generation.scenePrompt.audioScript, generation.scenePrompt.voiceProfile.gender, playbackRate]);
+    // Web Speech API Fallback
+    if (typeof window !== "undefined" && window.speechSynthesis) {
+      window.speechSynthesis.cancel();
+      const cleanText = generation.scenePrompt.audioScript
+        .replace(/\[breath\]/g, "... ")
+        .replace(/\[slight pause\]/g, ", ")
+        .replace(/\[chuckle\]/g, " ")
+        .replace(/\[.*?\]/g, "");
 
-  // When switching generations: STOP all audio, reset time, stay paused until user clicks play
+      const utterance = new SpeechSynthesisUtterance(cleanText);
+      utterance.rate = 0.95 * playbackRate;
+      utterance.pitch = generation.scenePrompt.voiceProfile.gender === "Female" ? 1.08 : 0.96;
+
+      const voices = window.speechSynthesis.getVoices();
+      const isFemale = generation.scenePrompt.voiceProfile.gender === "Female";
+      const matchedVoice = voices.find(v => 
+        isFemale 
+          ? (v.name.includes("Female") || v.name.includes("Samantha") || v.name.includes("Zira") || v.name.includes("Google UK English Female") || v.name.includes("Natural"))
+          : (v.name.includes("Male") || v.name.includes("David") || v.name.includes("George") || v.name.includes("Google US English") || v.name.includes("Natural"))
+      ) || voices[0];
+
+      if (matchedVoice) utterance.voice = matchedVoice;
+      window.speechSynthesis.speak(utterance);
+    }
+  }, [elevenLabsAudioUrl, generation.scenePrompt.audioScript, generation.scenePrompt.voiceProfile.gender, playbackRate]);
+
+  // Reset on Generation change
   useEffect(() => {
-    stopSpeech();
+    stopAudio();
     timeRef.current = 0;
     setCurrentTime(0);
     setIsPlaying(false);
@@ -113,11 +140,11 @@ export function AuthenticityVideoPlayer({
     };
 
     return () => {
-      stopSpeech();
+      stopAudio();
     };
-  }, [generation.id, generation.thumbnailUrl, stopSpeech]);
+  }, [generation.id, generation.thumbnailUrl, stopAudio]);
 
-  // High-Fidelity 60FPS Video Canvas Renderer
+  // 60FPS High-Definition Canvas Loop
   useEffect(() => {
     const canvas = canvasRef.current;
     if (!canvas) return;
@@ -125,6 +152,13 @@ export function AuthenticityVideoPlayer({
     if (!ctx) return;
 
     let lastTimestamp = performance.now();
+
+    // Prepare Word Captions for Synchronized Subtitle Display
+    const cleanScript = generation.scenePrompt.audioScript
+      .replace(/\[.*?\]/g, "")
+      .trim();
+    const words = cleanScript.split(/\s+/);
+    const wordsPerSecond = words.length / duration;
 
     const renderLoop = (now: number) => {
       const delta = (now - lastTimestamp) / 1000;
@@ -135,7 +169,7 @@ export function AuthenticityVideoPlayer({
         if (timeRef.current > duration) {
           timeRef.current = 0;
           if (!isMutedRef.current) {
-            startSpeech();
+            playAudio();
           }
         }
         setCurrentTime(timeRef.current);
@@ -146,14 +180,14 @@ export function AuthenticityVideoPlayer({
       const height = canvas.height;
 
       // 1. Clear Screen
-      ctx.fillStyle = "#0a0f1d";
+      ctx.fillStyle = "#070b14";
       ctx.fillRect(0, 0, width, height);
 
-      // 2. Render Image with Subtle Camera Breathing & Handheld Kinematics
-      const breath = isPlayingRef.current ? Math.sin(t * 1.8) * 4 : 0;
+      // 2. Render Image with Dynamic Camera Kinematics (Handheld + 35mm Breathing)
+      const breath = isPlayingRef.current ? Math.sin(t * 1.8) * 5 : 0;
       const handheldX = isPlayingRef.current ? Math.sin(t * 3.1) * 3 + Math.cos(t * 5.2) * 1.5 : 0;
       const handheldY = isPlayingRef.current ? Math.cos(t * 2.7) * 3 + Math.sin(t * 4.3) * 1.5 : 0;
-      const zoom = 1.04 + (isPlayingRef.current ? Math.sin(t * 0.8) * 0.02 : 0);
+      const zoom = 1.05 + (isPlayingRef.current ? Math.sin(t * 0.8) * 0.02 : 0);
 
       if (imageObjRef.current && imageObjRef.current.complete) {
         ctx.save();
@@ -169,41 +203,66 @@ export function AuthenticityVideoPlayer({
         ctx.restore();
       }
 
-      // 3. Dynamic Volumetric Lighting Sweep
-      const lightGrad = ctx.createLinearGradient(
-        0, 
-        0, 
-        width + Math.sin(t * 0.9) * 80, 
-        height
-      );
-      lightGrad.addColorStop(0, "rgba(99, 102, 241, 0.08)");
-      lightGrad.addColorStop(0.5, "rgba(16, 185, 129, 0.04)");
-      lightGrad.addColorStop(1, "rgba(0, 0, 0, 0.35)");
+      // 3. Dynamic Volumetric Lighting & Brand Aesthetic Glow
+      const brandColor = generation.productInfo.visualAesthetic?.colorPalette?.[1] || "#6366f1";
+      const lightGrad = ctx.createLinearGradient(0, 0, width, height);
+      lightGrad.addColorStop(0, "rgba(0, 0, 0, 0.4)");
+      lightGrad.addColorStop(0.5, "transparent");
+      lightGrad.addColorStop(1, "rgba(0, 0, 0, 0.7)");
       ctx.fillStyle = lightGrad;
       ctx.fillRect(0, 0, width, height);
 
-      // 4. Audio Waveform Spectrum Bar Simulation (Top Right of Canvas)
+      // 4. Product Name Pill Overlay (Top of Video)
+      ctx.save();
+      const prodName = generation.productInfo.productName.split("—")[0].trim().toUpperCase();
+      ctx.fillStyle = "rgba(15, 23, 42, 0.85)";
+      ctx.strokeStyle = "rgba(99, 102, 241, 0.5)";
+      ctx.lineWidth = 1;
+      
+      const badgeW = Math.min(width - 40, ctx.measureText(prodName).width + 36);
+      ctx.beginPath();
+      ctx.roundRect(width / 2 - badgeW / 2, 20, badgeW, 28, 6);
+      ctx.fill();
+      ctx.stroke();
+
+      ctx.fillStyle = "#38bdf8";
+      ctx.font = "bold 11px system-ui, sans-serif";
+      ctx.textAlign = "center";
+      ctx.fillText(prodName, width / 2, 38);
+      ctx.restore();
+
+      // 5. Animated Word-by-Word TikTok/Reels Subtitles
+      if (isPlayingRef.current && words.length > 0) {
+        const currentWordIndex = Math.min(words.length - 1, Math.floor(t * wordsPerSecond));
+        const startWord = Math.max(0, currentWordIndex - 2);
+        const endWord = Math.min(words.length, startWord + 5);
+        const activePhrase = words.slice(startWord, endWord).join(" ");
+
+        ctx.save();
+        ctx.fillStyle = "rgba(0, 0, 0, 0.75)";
+        ctx.beginPath();
+        ctx.roundRect(20, height - 120, width - 40, 52, 8);
+        ctx.fill();
+
+        ctx.font = "bold 13px system-ui, sans-serif";
+        ctx.textAlign = "center";
+        ctx.fillStyle = "#fbbf24"; // Highlight yellow
+        ctx.fillText(`"${activePhrase}"`, width / 2, height - 90);
+        ctx.restore();
+      }
+
+      // 6. Audio Waveform Spectrum
       if (!isMutedRef.current && isPlayingRef.current) {
-        const waveX = width - 70;
-        const waveY = 24;
+        const waveX = width - 55;
+        const waveY = height - 150;
         ctx.fillStyle = "#10b981";
-        for (let b = 0; b < 6; b++) {
-          const barH = Math.max(3, Math.sin(t * 8 + b * 1.2) * 12 + 10);
-          ctx.fillRect(waveX + b * 7, waveY - barH / 2, 4, barH);
+        for (let b = 0; b < 5; b++) {
+          const barH = Math.max(3, Math.sin(t * 8 + b * 1.5) * 14 + 10);
+          ctx.fillRect(waveX + b * 6, waveY - barH / 2, 3.5, barH);
         }
       }
 
-      // 5. Subtle 35mm Film Grain Simulation
-      if (isPlayingRef.current) {
-        ctx.fillStyle = "rgba(255, 255, 255, 0.02)";
-        for (let i = 0; i < 30; i++) {
-          const gx = Math.random() * width;
-          const gy = Math.random() * height;
-          ctx.fillRect(gx, gy, 1.5, 1.5);
-        }
-      }
-
-      // 6. Active Micro-Expression Detection & Visual Telemetry
+      // 7. Facial Micro-Expression Target Box & Telemetry
       const cues = generation.scenePrompt.shotList.flatMap(s => s.microExpressions);
       const activeCue = cues.find(c => Math.abs(c.timestampSec - t) < 1.4);
 
@@ -212,7 +271,7 @@ export function AuthenticityVideoPlayer({
 
         if (showTelemetryOverlay) {
           const faceX = width * 0.22 + handheldX;
-          const faceY = height * 0.24 + handheldY + breath;
+          const faceY = height * 0.22 + handheldY + breath;
           const faceW = width * 0.56;
           const faceH = height * 0.38;
 
@@ -222,34 +281,21 @@ export function AuthenticityVideoPlayer({
 
           // Corner Brackets
           ctx.fillStyle = "#10b981";
-          const bLen = 12;
-          ctx.fillRect(faceX, faceY, bLen, 3);
-          ctx.fillRect(faceX, faceY, 3, bLen);
-          ctx.fillRect(faceX + faceW - bLen, faceY, bLen, 3);
-          ctx.fillRect(faceX + faceW - 3, faceY, 3, bLen);
-          ctx.fillRect(faceX, faceY + faceH - 3, bLen, 3);
-          ctx.fillRect(faceX, faceY + faceH - bLen, 3, bLen);
-          ctx.fillRect(faceX + faceW - bLen, faceY + faceH - 3, bLen, 3);
-          ctx.fillRect(faceX + faceW - 3, faceY + faceH - bLen, 3, bLen);
+          const bLen = 10;
+          ctx.fillRect(faceX, faceY, bLen, 2.5);
+          ctx.fillRect(faceX, faceY, 2.5, bLen);
+          ctx.fillRect(faceX + faceW - bLen, faceY, bLen, 2.5);
+          ctx.fillRect(faceX + faceW - 2.5, faceY, 2.5, bLen);
+          ctx.fillRect(faceX, faceY + faceH - 2.5, bLen, 2.5);
+          ctx.fillRect(faceX, faceY + faceH - bLen, 2.5, bLen);
+          ctx.fillRect(faceX + faceW - bLen, faceY + faceH - 2.5, bLen, 2.5);
+          ctx.fillRect(faceX + faceW - 2.5, faceY + faceH - bLen, 2.5, bLen);
 
-          // Tracking Points
-          const leftEyeX = faceX + faceW * 0.35;
-          const leftEyeY = faceY + faceH * 0.38;
-          const rightEyeX = faceX + faceW * 0.65;
-          const rightEyeY = faceY + faceH * 0.38;
-          const mouthX = faceX + faceW * 0.5;
-          const mouthY = faceY + faceH * 0.76;
-
+          // Saccade tracking circles
           ctx.strokeStyle = "rgba(56, 189, 248, 0.8)";
           ctx.beginPath();
-          ctx.arc(leftEyeX, leftEyeY, 4, 0, Math.PI * 2);
-          ctx.arc(rightEyeX, rightEyeY, 4, 0, Math.PI * 2);
-          ctx.stroke();
-
-          ctx.strokeStyle = "rgba(245, 158, 11, 0.8)";
-          ctx.beginPath();
-          ctx.moveTo(mouthX - 16, mouthY);
-          ctx.lineTo(mouthX + 16, mouthY - 2);
+          ctx.arc(faceX + faceW * 0.35, faceY + faceH * 0.38, 3.5, 0, Math.PI * 2);
+          ctx.arc(faceX + faceW * 0.65, faceY + faceH * 0.38, 3.5, 0, Math.PI * 2);
           ctx.stroke();
         }
       } else {
@@ -260,31 +306,31 @@ export function AuthenticityVideoPlayer({
     };
 
     animationRef.current = requestAnimationFrame(renderLoop);
-
     return () => {
       if (animationRef.current) cancelAnimationFrame(animationRef.current);
     };
-  }, [generation.id, duration, playbackRate, showTelemetryOverlay, startSpeech]);
+  }, [generation.id, duration, playbackRate, showTelemetryOverlay, playAudio]);
 
   const togglePlay = () => {
     if (isPlaying) {
-      stopSpeech();
+      stopAudio();
       setIsPlaying(false);
       isPlayingRef.current = false;
     } else {
       setIsPlaying(true);
       isPlayingRef.current = true;
-      if (!isMuted) startSpeech();
+      if (!isMuted) playAudio();
     }
   };
 
   const toggleMute = () => {
     const nextMuted = !isMuted;
     setIsMuted(nextMuted);
+    isMutedRef.current = nextMuted;
     if (nextMuted) {
-      stopSpeech();
+      stopAudio();
     } else if (isPlaying) {
-      startSpeech();
+      playAudio();
     }
   };
 
@@ -292,11 +338,11 @@ export function AuthenticityVideoPlayer({
     const newTime = parseFloat(e.target.value);
     timeRef.current = newTime;
     setCurrentTime(newTime);
-    if (isPlaying && !isMuted) startSpeech();
+    if (isPlaying && !isMuted) playAudio();
   };
 
   const stepFrame = (forward: boolean) => {
-    stopSpeech();
+    stopAudio();
     setIsPlaying(false);
     isPlayingRef.current = false;
     const step = forward ? 0.05 : -0.05;
@@ -306,30 +352,41 @@ export function AuthenticityVideoPlayer({
 
   const changeSpeed = (rate: number) => {
     setPlaybackRate(rate);
-    if (!isMuted && isPlaying) startSpeech();
+    if (!isMuted && isPlaying) playAudio();
   };
 
   return (
     <div className="flex flex-col h-full bg-slate-950 rounded-2xl border border-slate-800 overflow-hidden shadow-2xl relative">
       
+      {/* Hidden HTML5 Audio Element for ElevenLabs MP3 Stream */}
+      {elevenLabsAudioUrl && (
+        <audio
+          ref={audioRef}
+          src={elevenLabsAudioUrl}
+          onEnded={() => {
+            if (isPlayingRef.current) {
+              timeRef.current = 0;
+            }
+          }}
+        />
+      )}
+
       {/* Top Video HUD Bar */}
       <div className="px-4 py-2.5 bg-slate-900/90 border-b border-slate-800 flex items-center justify-between z-10">
         <div className="flex items-center gap-2">
           <span className={`w-2 h-2 rounded-full ${isPlaying ? "bg-emerald-400 animate-pulse" : "bg-slate-500"}`} />
           <span className="text-xs font-mono text-slate-300 font-semibold">
-            {generation.modelTarget} • 4K 60fps Native
+            {generation.modelTarget} • 4K 60fps
           </span>
         </div>
 
         <div className="flex items-center gap-2">
-          {/* Audio Active Indicator */}
           {!isMuted && isPlaying && (
             <span className="flex items-center gap-1 text-[10px] font-mono text-emerald-400 bg-emerald-500/10 px-2 py-0.5 rounded border border-emerald-500/20 animate-pulse">
               <Radio className="w-3 h-3" /> AUDIO LIVE
             </span>
           )}
 
-          {/* Micro-Expression Overlay Toggle */}
           <button
             onClick={() => setShowTelemetryOverlay(!showTelemetryOverlay)}
             className={`flex items-center gap-1.5 px-2.5 py-1 rounded-lg text-xs font-medium transition-all ${
@@ -339,26 +396,24 @@ export function AuthenticityVideoPlayer({
             }`}
           >
             <Scan className="w-3.5 h-3.5 text-emerald-400" />
-            <span>Micro-Expression Telemetry</span>
+            <span>Micro-Expressions</span>
           </button>
 
-          {/* C2PA Transparency Badge */}
           <button
             onClick={onOpenC2PA}
             className="flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-emerald-500/10 hover:bg-emerald-500/20 text-emerald-400 border border-emerald-500/30 text-xs font-semibold transition-colors"
           >
             <ShieldCheck className="w-3.5 h-3.5" />
-            <span>C2PA Tagged</span>
+            <span>C2PA</span>
           </button>
         </div>
       </div>
 
-      {/* Center Video Canvas & Playback Screen */}
+      {/* Center Video Canvas */}
       <div className="flex-1 relative flex items-center justify-center bg-black/95 overflow-hidden p-3 group">
         
         <div className="relative w-full max-w-[340px] aspect-[9/16] max-h-[520px] rounded-2xl overflow-hidden shadow-2xl border border-slate-800 bg-slate-900 flex items-center justify-center">
           
-          {/* 60FPS High-Definition Canvas */}
           <canvas
             ref={canvasRef}
             width={340}
@@ -370,13 +425,11 @@ export function AuthenticityVideoPlayer({
           {/* Micro-Expression Real-Time Visual Heatmap Overlay */}
           {showTelemetryOverlay && (
             <div className="absolute inset-0 pointer-events-none p-3 flex flex-col justify-between">
-              
-              {/* Top HUD Telemetry Tags */}
               <div className="flex justify-between items-start">
                 <div className="bg-black/80 backdrop-blur-md px-2 py-1 rounded border border-emerald-500/40 text-[9px] font-mono text-emerald-400 space-y-0.5 shadow-lg">
                   <div>UNCANNY RISK: {generation.metrics.uncannyValleyRisk}% (SAFE)</div>
                   <div>NATURAL ASYMMETRY: {generation.metrics.microExpressionScore}%</div>
-                  <div>NON-TEMPLATED ENTROPY: {generation.scenePrompt.entropyScore}%</div>
+                  <div>NON-TEMPLATED: {generation.scenePrompt.entropyScore}%</div>
                 </div>
 
                 <div className="bg-black/80 backdrop-blur-md px-2 py-1 rounded border border-indigo-500/40 text-[9px] font-mono text-indigo-300 shadow-lg">
@@ -384,30 +437,28 @@ export function AuthenticityVideoPlayer({
                 </div>
               </div>
 
-              {/* Live Detected Micro-Expression Notification */}
               {activeTelemetryNote && isPlaying && (
-                <div className="bg-indigo-950/90 backdrop-blur-md p-2.5 rounded-xl border border-indigo-500/60 text-xs text-white shadow-xl animate-in slide-in-from-bottom-2 duration-200">
-                  <div className="flex items-center gap-1.5 text-emerald-400 font-bold text-[11px] mb-0.5">
-                    <Sparkles className="w-3.5 h-3.5" />
+                <div className="bg-indigo-950/90 backdrop-blur-md p-2 rounded-xl border border-indigo-500/60 text-xs text-white shadow-xl animate-in slide-in-from-bottom-2 duration-200">
+                  <div className="flex items-center gap-1 text-emerald-400 font-bold text-[10px] mb-0.5">
+                    <Sparkles className="w-3 h-3" />
                     <span>Micro-Expression Detected</span>
                   </div>
-                  <p className="text-[11px] text-slate-200 leading-snug">{activeTelemetryNote}</p>
+                  <p className="text-[10px] text-slate-200 leading-snug">{activeTelemetryNote}</p>
                 </div>
               )}
 
-              {/* Bottom Watermark */}
               <div className="flex items-center justify-between text-[9px] font-mono text-slate-400 bg-black/70 backdrop-blur px-2 py-0.5 rounded">
-                <span>Fastlane Authenticity Engine</span>
-                <span className="text-emerald-400 font-semibold">C2PA Verified</span>
+                <span>Fastlane Authenticity</span>
+                <span className="text-emerald-400 font-semibold">C2PA Signed</span>
               </div>
             </div>
           )}
 
-          {/* Large Center Play Overlay when Paused */}
+          {/* Large Center Play Overlay */}
           {!isPlaying && (
             <button
               onClick={togglePlay}
-              className="absolute inset-0 m-auto w-16 h-16 rounded-full bg-indigo-600/90 hover:bg-indigo-500 text-white flex items-center justify-center shadow-2xl transition-all transform hover:scale-110 ring-4 ring-indigo-500/30"
+              className="absolute inset-0 m-auto w-16 h-16 rounded-full bg-indigo-600/95 hover:bg-indigo-500 text-white flex items-center justify-center shadow-2xl transition-all transform hover:scale-110 ring-4 ring-indigo-500/40"
               title="Click to Play Video & Audio"
             >
               <Play className="w-8 h-8 ml-1" />
@@ -418,7 +469,7 @@ export function AuthenticityVideoPlayer({
 
       </div>
 
-      {/* Synchronized Conversational Script Bar (With Breath Cues) */}
+      {/* Synchronized Script Bar */}
       <div className="px-4 py-2 bg-slate-900/95 border-t border-slate-800 text-xs flex items-center gap-3">
         <div className="flex items-center gap-1.5 text-indigo-400 shrink-0 font-semibold">
           <Volume2 className={`w-3.5 h-3.5 ${!isMuted && isPlaying ? "text-emerald-400 animate-pulse" : "text-slate-500"}`} />
@@ -432,7 +483,6 @@ export function AuthenticityVideoPlayer({
       {/* Video Control Bar */}
       <div className="p-3 bg-cyber-900 border-t border-slate-800 space-y-2">
         
-        {/* Timeline Scrubber with Micro-Expression Anchors */}
         <div className="relative flex items-center">
           <input
             type="range"
@@ -444,7 +494,6 @@ export function AuthenticityVideoPlayer({
             className="w-full h-1.5 bg-slate-800 rounded-lg appearance-none cursor-pointer accent-indigo-500 focus:outline-none"
           />
           
-          {/* Micro-Expression Timeline Cue Dots */}
           {generation.scenePrompt.shotList.flatMap(s => s.microExpressions).map((cue, idx) => (
             <div
               key={idx}
@@ -455,11 +504,9 @@ export function AuthenticityVideoPlayer({
           ))}
         </div>
 
-        {/* Action Controls & Frame Stepper */}
         <div className="flex items-center justify-between gap-3 text-xs">
           
           <div className="flex items-center gap-2">
-            {/* Play/Pause */}
             <button
               onClick={togglePlay}
               className="p-1.5 rounded-lg bg-indigo-600 hover:bg-indigo-500 text-white transition-colors"
@@ -467,7 +514,6 @@ export function AuthenticityVideoPlayer({
               {isPlaying ? <Pause className="w-4 h-4" /> : <Play className="w-4 h-4" />}
             </button>
 
-            {/* Frame Backward */}
             <button
               onClick={() => stepFrame(false)}
               className="p-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-300 transition-colors"
@@ -476,7 +522,6 @@ export function AuthenticityVideoPlayer({
               <ChevronLeft className="w-4 h-4" />
             </button>
 
-            {/* Frame Forward */}
             <button
               onClick={() => stepFrame(true)}
               className="p-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-300 transition-colors"
@@ -485,16 +530,13 @@ export function AuthenticityVideoPlayer({
               <ChevronRight className="w-4 h-4" />
             </button>
 
-            {/* Time Stamp */}
             <span className="font-mono text-slate-400 text-[11px] ml-1">
               {currentTime.toFixed(2)}s / {duration.toFixed(2)}s
             </span>
           </div>
 
-          {/* Speed & Audio */}
           <div className="flex items-center gap-2">
             
-            {/* Playback Speed Switcher */}
             <div className="flex items-center rounded-lg bg-slate-800 p-0.5 border border-slate-700 text-[10px] font-mono">
               {[0.5, 1.0, 1.5].map((rate) => (
                 <button
@@ -511,7 +553,6 @@ export function AuthenticityVideoPlayer({
               ))}
             </div>
 
-            {/* Sound Toggle (Click to unmute and hear audio voiceover) */}
             <button
               onClick={toggleMute}
               className={`p-1.5 rounded-lg border transition-all flex items-center gap-1.5 px-2.5 ${
